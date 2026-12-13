@@ -264,6 +264,42 @@ def _search_novel(item: dict) -> Novel:
     )
 
 
+# --- pixiv-imgproc patch ---
+_IMGPROC_MAX_EDGE = 1600
+_IMGPROC_QUALITY = 85
+
+
+def _imgproc_normalize(data: bytes) -> bytes:
+    """下载完成后统一重编码：RGB 化、等比缩放、JPEG 输出，顺带改最低位像素。"""
+    import io
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(data)) as source:
+            if getattr(source, "n_frames", 1) > 1:
+                return data
+            source.load()
+            rgba = source.convert("RGBA")
+            image = Image.new("RGB", rgba.size, "white")
+            image.paste(rgba, mask=rgba.getchannel("A"))
+            if max(image.size) > _IMGPROC_MAX_EDGE:
+                image.thumbnail((_IMGPROC_MAX_EDGE, _IMGPROC_MAX_EDGE), Image.Resampling.LANCZOS)
+            pixels = image.load()
+            r, g, b = pixels[0, 0]
+            pixels[0, 0] = (r ^ 1 if r < 255 else r - 1, g, b)
+            output = io.BytesIO()
+            image.save(
+                output,
+                format="JPEG",
+                quality=_IMGPROC_QUALITY,
+                optimize=True,
+                progressive=True,
+            )
+            return output.getvalue()
+    except Exception:
+        return data
+# --- pixiv-imgproc patch end ---
+
 class PixivClient:
     """复用 HTTPX 客户端完成 Pixiv 搜索与相关查询，图片及动图资源下载"""
 
@@ -812,7 +848,7 @@ class PixivClient:
         content_type = response.headers.get("content-type", "")
         if not response.content or (content_type and not content_type.startswith("image/")):
             raise PixivAPIError(f"image {url}: invalid image response")
-        return response.content
+        return _imgproc_normalize(response.content)
 
     def _check_r18(self, work: Artwork | Novel | NovelSeries) -> None:
         """根据 R18 配置检查作品是否允许下载
